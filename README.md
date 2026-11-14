@@ -11,7 +11,7 @@ Four intelligent agent types for different analysis needs:
 - **StructuredAgent** - Returns narrative + structured JSON (30 fields) using Pydantic Structured Outputs (OpenAI API)
 - **FreeAgent** - Same functionality as SimpleAgent but uses free local Ollama models (Qwen, Llama, etc.)
 
-**17 analysis tools** covering fundamentals, SEC filings, social sentiment, earnings, news, and screening.
+Analysis tools cover fundamentals, SEC filings, social sentiment, earnings, news, screening, and Polymarket.
 
 ## ✨ Key Features
 
@@ -113,7 +113,24 @@ print(agent.list_models()) # See recommended models
 - `qwen3:14b` (good) - Solid performance, requires 8GB+ RAM  
 - `llama3.1:8b` (fast) - Lightweight, requires 4GB+ RAM
 
-## 🛠️ Available Tools (17)
+## Polymarket stock questions
+
+Ask the repo's `$polymarket` skill for the top open questions about a ticker or portfolio. You can also ask `SimpleAgent`, `ConversationAgent`, or `FreeAgent` to show a stock's Polymarket markets, or run the report directly.
+
+```bash
+uv run python -m stocks_agent.polymarket_report NVDA GOOGL --limit 5 --history 1w
+uv run python -m stocks_agent.polymarket_report --portfolio examples/portfolio.json --history 1m
+```
+
+The report ranks matching questions by 24-hour USD trading volume within the search results. It shows lifetime volume, current market-implied probabilities, timestamped price history, changes in percentage points, and links to each market. Use `--json` for structured output, `--history 1d|1w|1m` to choose the window, or `--company-name` to supply the search name for a single ticker. A portfolio file can also set `company_name` per position. The public endpoints require no Polymarket credentials. [Search API](https://docs.polymarket.com/api-reference/search/search-markets-events-and-profiles) · [Price-history API](https://docs.polymarket.com/api-reference/markets/get-batch-prices-history)
+
+```python
+from stocks_agent import get_polymarket_stock_markets
+
+report = get_polymarket_stock_markets("NVDA", company_name="Nvidia", limit=5)
+```
+
+## 🛠️ Available Tools
 
 ### 📊 Core Fundamentals (7 tools)
 | Tool | Description |
@@ -148,6 +165,12 @@ print(agent.list_models()) # See recommended models
 | `get_top_growth_companies` | Growth stock screener |
 | `WebSearchTool` | General web search for context |
 
+### Prediction markets
+
+| Tool | Description |
+|------|-------------|
+| `get_polymarket_stock_markets` | Open stock-related Polymarket questions, volume, and outcome price history |
+
 ## 📊 Structured Output Models
 
 ### Production: StockAnalysisOutput (30 fields)
@@ -173,7 +196,7 @@ Simpler version demonstrated in `notebooks/1_tools_and_sample_agents.ipynb`.
 ```
 stocks-scoring-agent/
 ├── stocks_agent/
-│   ├── tools.py              # 17 analysis tools
+│   ├── tools.py              # Analysis tools and agent registration
 │   ├── simple_agent.py       # Stateless agent (OpenAI)
 │   ├── conversation_agent.py # Memory-enabled agent (OpenAI)
 │   ├── structured_agent.py   # Structured output agent (OpenAI, 30 fields)

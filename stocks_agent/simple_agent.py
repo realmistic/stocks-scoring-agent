@@ -17,6 +17,7 @@ CORE CAPABILITIES:
 - Analyst estimates and revisions
 - Historical price and earnings data
 - Company peer comparisons
+- Polymarket questions, trading volume, and implied probability history
 
 KEY GUIDELINES:
 - Always use the provided tools to fetch real-time data before responding
@@ -26,6 +27,7 @@ KEY GUIDELINES:
 - Provide clear, comprehensive answers with specific data points
 - Include relevant metrics like PE ratio, EPS trends, analyst sentiment
 - Highlight both opportunities and risks with supporting evidence
+- Use get_polymarket_stock_markets for Polymarket requests and cite the returned market links
 
 ANALYSIS WORKFLOW:
 1. **Company Fundamentals**: Use get_company_info for comprehensive metrics

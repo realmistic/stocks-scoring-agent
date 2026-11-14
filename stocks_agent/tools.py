@@ -1,5 +1,9 @@
 """Stock analysis tools - callable directly or via agents."""
 
+import json
+from math import isfinite
+from urllib.parse import quote
+
 import yfinance as yf
 from typing import Dict, Any, List, Optional, Literal
 from datetime import datetime, timedelta
@@ -1490,6 +1494,289 @@ def get_reddit_stock_discussions(ticker: str, max_posts: int = 5, min_engagement
         }
 
 
+# Polymarket
+
+PolymarketHistoryInterval = Literal["1d", "1w", "1m"]
+POLYMARKET_HISTORY_FIDELITY_MINUTES = {"1d": 120, "1w": 720, "1m": 2880}
+_POLYMARKET_SEARCH_URL = "https://gamma-api.polymarket.com/public-search"
+_POLYMARKET_HISTORY_URL = "https://clob.polymarket.com/batch-prices-history"
+_POLYMARKET_SEARCH_PAGES = 5
+_POLYMARKET_TIMEOUT = 10
+_POLYMARKET_ALPHABET_TICKERS = ("GOOG", "GOOGL")
+_POLYMARKET_COMPANY_ALIASES = {
+    "AMZN": ("Amazon",),
+    "GOOG": ("Alphabet", "Google"),
+    "GOOGL": ("Alphabet", "Google"),
+    "META": ("Meta",),
+}
+_POLYMARKET_COMPANY_SUFFIX = re.compile(
+    r"(?:[\s,.]+(?:incorporated|corporation|limited|company|inc|corp|ltd|plc|llc|co)\.?)+$",
+    re.IGNORECASE,
+)
+
+
+def _polymarket_company_name(ticker: str) -> str | None:
+    quotes = yf.Search(
+        ticker, max_results=5, news_count=0, lists_count=0, timeout=5
+    ).quotes
+    for result in quotes:
+        if result.get("symbol") == ticker:
+            return result.get("shortname") or result.get("longname")
+    return None
+
+
+def _polymarket_list(value: Any) -> list:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return []
+    return value if isinstance(value, list) else []
+
+
+def _polymarket_number(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if isfinite(number) else None
+
+
+def _polymarket_probability_pct(value: Any) -> float | None:
+    price = _polymarket_number(value)
+    return round(price * 100, 4) if price is not None and 0 <= price <= 1 else None
+
+
+def _polymarket_matches_company(
+    title: str, ticker_pattern: re.Pattern, company_pattern: re.Pattern | None
+) -> bool:
+    if ticker_pattern.search(title):
+        return True
+    # Search-trend markets use Google as the data source for an unrelated question.
+    if re.search(r"\bsearched\b", title, re.IGNORECASE):
+        title = re.sub(r"\bon Google\b", "", title, flags=re.IGNORECASE)
+    return company_pattern is not None and company_pattern.search(title) is not None
+
+
+def _polymarket_market_url(event_slug: str, market_slug: str) -> str | None:
+    if not event_slug:
+        return None
+    url = f"https://polymarket.com/event/{quote(event_slug, safe='')}"
+    if market_slug and market_slug != event_slug:
+        url += f"/{quote(market_slug, safe='')}"
+    return url
+
+
+def _polymarket_market_row(event: dict, market: dict) -> dict[str, Any]:
+    names = _polymarket_list(market.get("outcomes"))
+    prices = _polymarket_list(market.get("outcomePrices"))
+    # CTF markets expose CLOB token IDs and Polymarket V2 markets expose position IDs.
+    token_field = "positionIds" if market.get("version") == "v2" else "clobTokenIds"
+    tokens = _polymarket_list(market.get(token_field))
+    outcomes = []
+    for index, name in enumerate(names):
+        price = prices[index] if index < len(prices) else None
+        outcomes.append({
+            "outcome": name,
+            "probability_pct": _polymarket_probability_pct(price),
+            "token_id": str(tokens[index]) if index < len(tokens) and tokens[index] else None,
+            "history": [],
+            "history_change_pp": None,
+            "history_elapsed_seconds": None,
+        })
+
+    total_volume = _polymarket_number(market.get("volumeNum"))
+    return {
+        "market_id": str(market["id"]),
+        "event": event.get("title"),
+        "question": market["question"],
+        "url": _polymarket_market_url(event.get("slug") or "", market.get("slug") or ""),
+        "end_date": market.get("endDate"),
+        "volume_24h_usd": _polymarket_number(market.get("volume24hr")),
+        "volume_total_usd": (
+            total_volume if total_volume is not None else _polymarket_number(market.get("volume"))
+        ),
+        "outcomes": outcomes,
+    }
+
+
+def _add_polymarket_history(
+    session: requests.Session,
+    markets: list[dict],
+    interval: PolymarketHistoryInterval,
+    warnings: list[str],
+) -> None:
+    outcomes = [outcome for market in markets for outcome in market["outcomes"]]
+    tokens = list(dict.fromkeys(outcome["token_id"] for outcome in outcomes if outcome["token_id"]))
+    history = {}
+    for offset in range(0, len(tokens), 20):
+        try:
+            response = session.post(
+                _POLYMARKET_HISTORY_URL,
+                json={
+                    "markets": tokens[offset:offset + 20],
+                    "interval": interval,
+                    "fidelity": POLYMARKET_HISTORY_FIDELITY_MINUTES[interval],
+                },
+                timeout=_POLYMARKET_TIMEOUT,
+            )
+            response.raise_for_status()
+            data = response.json()
+            batch = data.get("history") if isinstance(data, dict) else None
+            if not isinstance(batch, dict):
+                raise ValueError("missing history data")
+            history.update(batch)
+        except (requests.RequestException, ValueError) as exc:
+            warnings.append(f"Polymarket price history request failed: {exc}")
+
+    for outcome in outcomes:
+        points = {}
+        for point in _polymarket_list(history.get(outcome["token_id"])):
+            if not isinstance(point, dict):
+                continue
+            timestamp, probability = point.get("t"), _polymarket_probability_pct(point.get("p"))
+            if not isinstance(timestamp, int) or probability is None:
+                continue
+            try:
+                observed_at = datetime.fromtimestamp(timestamp, timezone.utc)
+            except (ValueError, OverflowError, OSError):
+                continue
+            points[observed_at] = probability
+        ordered = sorted(points.items())
+        outcome["history"] = [
+            {"timestamp_utc": observed_at.isoformat(), "probability_pct": probability}
+            for observed_at, probability in ordered
+        ]
+        if len(ordered) >= 2:
+            first_at, first_probability = ordered[0]
+            last_at, last_probability = ordered[-1]
+            outcome["history_change_pp"] = round(last_probability - first_probability, 4)
+            outcome["history_elapsed_seconds"] = int((last_at - first_at).total_seconds())
+
+
+def get_polymarket_stock_markets(
+    ticker: str,
+    company_name: str | None = None,
+    limit: int = 5,
+    history_interval: PolymarketHistoryInterval = "1w",
+) -> dict[str, Any]:
+    """Get a stock's open Polymarket questions ranked by 24-hour trading volume.
+
+    Use for Polymarket questions, volume, current implied outcome probabilities, and
+    probability changes. The report includes UTC price histories, percentage-point
+    changes and elapsed time between the first and last observations for each
+    outcome, direct links, and any partial-data warnings.
+
+    Args:
+        ticker: Stock symbol, e.g. NVDA, TSLA, or GOOGL.
+        company_name: Optional common company name or brand for search, e.g. Nvidia.
+        limit: Maximum questions to return, from 1 to 10.
+        history_interval: History window: 1d (day), 1w (week), or 1m (month).
+    """
+    ticker = ticker.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,15}", ticker):
+        raise ValueError("Provide a valid stock ticker.")
+    if not 1 <= limit <= 10:
+        raise ValueError("limit must be from 1 to 10.")
+    if history_interval not in POLYMARKET_HISTORY_FIDELITY_MINUTES:
+        raise ValueError("history_interval must be 1d, 1w, or 1m.")
+
+    warnings: list[str] = []
+    aliases = _POLYMARKET_COMPANY_ALIASES.get(ticker, ())
+    company_name = (company_name or "").strip() or next(iter(aliases), None)
+    if not company_name:
+        try:
+            company_name = _polymarket_company_name(ticker)
+        except Exception:
+            pass
+    if not company_name:
+        warnings.append("Company name unavailable. Supply a company name to search by name as well.")
+    names = [_POLYMARKET_COMPANY_SUFFIX.sub("", company_name).strip()] if company_name else []
+    names.extend(aliases)
+    tickers = _POLYMARKET_ALPHABET_TICKERS if ticker in _POLYMARKET_ALPHABET_TICKERS else (ticker,)
+
+    # Match whole names and exact ticker symbols. Short symbols require an explicit ticker marker.
+    ticker_terms = "|".join(re.escape(symbol) for symbol in tickers)
+    if len(ticker) <= 2:
+        ticker_pattern = re.compile(rf"(?:[$(]|\b[A-Z]+:)({ticker_terms})(?![\w-])")
+    else:
+        ticker_pattern = re.compile(rf"(?<![\w])(?:{ticker_terms})(?![\w])")
+    name_terms = "|".join(re.escape(name) for name in names if name)
+    company_pattern = re.compile(rf"\b(?:{name_terms})\b", re.IGNORECASE) if name_terms else None
+
+    queries = list({query.casefold(): query for query in (*names, *tickers) if query}.values())
+    markets: dict[str, dict] = {}
+    pages_fetched = 0
+    with requests.Session() as session:
+        for query in queries:
+            for page in range(1, _POLYMARKET_SEARCH_PAGES + 1):
+                try:
+                    response = session.get(_POLYMARKET_SEARCH_URL, params={
+                        "q": query,
+                        "events_status": "active",
+                        "page": page,
+                        "limit_per_type": 25,
+                        "search_tags": "false",
+                        "search_profiles": "false",
+                        "keep_closed_markets": 0,
+                    }, timeout=_POLYMARKET_TIMEOUT)
+                    response.raise_for_status()
+                    data = response.json()
+                    has_more = data["pagination"]["hasMore"]
+                except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+                    warnings.append(f"Polymarket search failed for {query!r} on page {page}: {exc}")
+                    break
+                pages_fetched += 1
+                for event in data.get("events") or []:
+                    if event.get("closed") or event.get("archived") or event.get("active") is False:
+                        continue
+                    event_matches = _polymarket_matches_company(
+                        event.get("title") or "", ticker_pattern, company_pattern
+                    )
+                    for market in event.get("markets") or []:
+                        if (
+                            not market.get("id") or not market.get("question")
+                            or not market.get("active") or market.get("closed") or market.get("archived")
+                            or not market.get("acceptingOrders")
+                            or market.get("enableOrderBook") is False
+                        ):
+                            continue
+                        market_text = f"{market['question']} {market.get('groupItemTitle') or ''}"
+                        if event_matches or _polymarket_matches_company(
+                            market_text, ticker_pattern, company_pattern
+                        ):
+                            markets[str(market["id"])] = _polymarket_market_row(event, market)
+                if not has_more:
+                    break
+            else:
+                warnings.append(
+                    f"Search for {query!r} reached the {_POLYMARKET_SEARCH_PAGES}-page limit."
+                )
+
+        ranked = sorted(markets.values(), key=lambda market: (
+            market["volume_24h_usd"] if market["volume_24h_usd"] is not None else -1,
+            market["volume_total_usd"] if market["volume_total_usd"] is not None else -1,
+        ), reverse=True)[:limit]
+        as_of = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        _add_polymarket_history(session, ranked, history_interval, warnings)
+
+    report = {
+        "ticker": ticker,
+        "company_name": company_name,
+        "as_of_utc": as_of,
+        "history_interval": history_interval,
+        "ranked_by": "volume_24h_usd",
+        "search_queries": queries,
+        "search_pages_fetched": pages_fetched,
+        "markets_found": len(markets),
+        "markets": ranked,
+        "warnings": warnings,
+    }
+    if not pages_fetched:
+        report["error"] = "Polymarket market search failed. Market availability is unknown."
+    return report
+
+
 # ================= Agent Tool Wrappers ===================
 # Import function_tool decorator for agent use
 try:
@@ -1515,6 +1802,7 @@ try:
     get_twitter_posts_by_engagement_tool = function_tool(get_twitter_posts_by_engagement)
     get_reddit_discussions_by_impact_tool = function_tool(get_reddit_discussions_by_impact)
     get_social_sentiment_tool = function_tool(get_social_sentiment)
+    get_polymarket_stock_markets_tool = function_tool(get_polymarket_stock_markets)
 
     # List of all tools for agent use - ONLY safe, enhanced tools
     AGENT_TOOLS = [
@@ -1536,6 +1824,7 @@ try:
         get_twitter_posts_by_engagement_tool,
         get_reddit_discussions_by_impact_tool,
         get_social_sentiment_tool,
+        get_polymarket_stock_markets_tool,
     ]
 
 except ImportError:

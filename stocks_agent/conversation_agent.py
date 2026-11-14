@@ -18,6 +18,7 @@ CORE CAPABILITIES:
 - Earnings estimates, revisions, and historical performance tracking
 - Historical price analysis and momentum indicators
 - Company peer comparisons and screening tools
+- Polymarket questions, trading volume, and implied probability history
 
 CONVERSATION MEMORY FEATURES:
 - Remember tickers discussed in previous messages
@@ -35,6 +36,7 @@ KEY GUIDELINES:
 - Provide comprehensive answers that build on previous conversation context
 - Include relevant metrics like PE ratio, EPS trends, analyst sentiment with supporting data
 - Highlight both opportunities and risks with specific evidence
+- Use get_polymarket_stock_markets for Polymarket requests about the current or explicitly named ticker
 
 ENHANCED ANALYSIS WORKFLOW:
 1. **Company Fundamentals**: Use get_company_info for comprehensive metrics

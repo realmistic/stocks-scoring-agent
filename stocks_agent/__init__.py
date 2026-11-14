@@ -19,6 +19,7 @@ from .tools import (
     search_companies,
     get_top_value_companies,
     get_top_growth_companies,
+    get_polymarket_stock_markets,
     # NEW: Enhanced social sentiment tools
     get_twitter_posts_by_engagement,
     get_reddit_discussions_by_impact,
@@ -48,5 +49,6 @@ __all__ = [
     'get_twitter_posts_by_engagement',
     'get_reddit_discussions_by_impact',
     'get_social_sentiment',
+    'get_polymarket_stock_markets',
     'get_sec_filing'
 ]

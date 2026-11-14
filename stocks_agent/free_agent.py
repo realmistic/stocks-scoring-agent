@@ -14,6 +14,7 @@ Supported models:
 
 from typing import Optional, List, Dict, Any
 import json
+from agents.tool_context import ToolContext
 from ollama import chat, ChatResponse
 from .tools import AGENT_TOOLS
 
@@ -34,6 +35,7 @@ TOOL USAGE GUIDELINES:
 - For earnings analysis: Use get_earnings_analysis and get_eps_trend together
 - For market sentiment: Combine get_ticker_news with get_social_sentiment
 - For SEC insights: Use get_sec_filing for latest developments
+- For Polymarket questions: Use get_polymarket_stock_markets and cite the returned market links
 - For technical analysis: Use get_historical_prices for momentum and trends
 - For competitive context: Use search_companies when relevant
 
@@ -97,7 +99,7 @@ class FreeAgent:
         ollama_tools = []
         
         for tool in AGENT_TOOLS:
-            # Convert from openai-agents format to Ollama format
+            schema = tool.params_json_schema
             ollama_tool = {
                 'type': 'function',
                 'function': {
@@ -105,19 +107,11 @@ class FreeAgent:
                     'description': tool.description,
                     'parameters': {
                         'type': 'object',
-                        'properties': {},
-                        'required': []
+                        'properties': schema.get('properties', {}),
+                        'required': schema.get('required', [])
                     }
                 }
             }
-            
-            # Add parameters if available
-            if hasattr(tool, 'args_schema') and tool.args_schema:
-                schema = tool.args_schema.model_json_schema()
-                if 'properties' in schema:
-                    ollama_tool['function']['parameters']['properties'] = schema['properties']
-                if 'required' in schema:
-                    ollama_tool['function']['parameters']['required'] = schema['required']
             
             ollama_tools.append(ollama_tool)
             
@@ -173,8 +167,6 @@ class FreeAgent:
                     'content': response.message.content or '',
                     'tool_calls': [
                         {
-                            'id': tc.function.name,
-                            'type': 'function',
                             'function': {
                                 'name': tc.function.name,
                                 'arguments': tc.function.arguments  # Keep as dict, don't JSON stringify
@@ -202,7 +194,7 @@ class FreeAgent:
                     messages.append({
                         'role': 'tool',
                         'content': json.dumps(result),
-                        'tool_call_id': tool_call.function.name
+                        'tool_name': tool_call.function.name
                     })
                 
                 # Get next response
@@ -252,21 +244,12 @@ class FreeAgent:
             return {"error": f"Tool '{tool_name}' not found"}
         
         try:
-            # FunctionTool objects have a callable property or can be called directly
-            if hasattr(target_tool, 'function') and callable(target_tool.function):
-                # For openai-agents FunctionTool objects
-                result = target_tool.function(**arguments)
-            elif callable(target_tool):
-                # If the tool itself is callable
-                result = target_tool(**arguments)
-            else:
-                return {"error": f"Tool '{tool_name}' is not callable"}
-            
-            # Handle async results
-            if hasattr(result, '__await__'):
-                result = await result
-            
-            return result
+            serialized = json.dumps(arguments)
+            context = ToolContext(
+                context=None, tool_name=tool_name, tool_call_id=tool_name,
+                tool_arguments=serialized,
+            )
+            return await target_tool.on_invoke_tool(context, serialized)
             
         except Exception as e:
             return {"error": f"Tool execution failed: {str(e)}"}
