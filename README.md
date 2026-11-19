@@ -131,6 +131,8 @@ Send `/help` for commands and `/tools` for function signatures. `/tool` accepts 
 
 Keep private portfolio configuration in a file outside the repo and set `PORTFOLIO_PATH`, or set `PORTFOLIO_JSON` to its contents. `--portfolio` selects an explicit file. The example portfolio is used when no portfolio is configured.
 
+The [portfolio alert workflow](.github/workflows/portfolio-alert.yml) is set for **22:15 Europe/Dublin, Monday through Friday**, once the workflow is on the default branch. In GitHub Actions, add repository secrets named `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and `PORTFOLIO_JSON`. Add `POLYGON_API_KEY` and `XAI_API_KEY` if you use those news fallbacks. A manual workflow run previews the example by default. Enable its `send_telegram` input to test delivery with your real config. [Workflow scheduling](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onschedule)
+
 ## Import an IBKR portfolio
 
 Send an Interactive Brokers PortfolioAnalyst PDF to the bot as a document in the configured private chat. Then ask for `/holdings` or `/pnl`. The PDF goes through Telegram when uploaded there. For a local import you can keep the PDF on your computer and use the same parser from the command line.

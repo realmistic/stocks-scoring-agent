@@ -1,0 +1,47 @@
+name: Portfolio alert
+
+on:
+  schedule:
+    - cron: '15 22 * * 1-5'
+      timezone: Europe/Dublin
+  workflow_dispatch:
+    inputs:
+      send_telegram:
+        description: Send the real portfolio digest to Telegram
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portfolio-alert
+
+jobs:
+  portfolio-alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: '3.12'
+      - run: uv sync --locked
+      - name: Preview the example portfolio
+        if: github.event_name == 'workflow_dispatch' && !inputs.send_telegram
+        run: uv run --locked python -m stocks_agent.portfolio_alert --portfolio examples/portfolio.json
+      - name: Send the private portfolio digest
+        if: github.event_name == 'schedule' || inputs.send_telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PORTFOLIO_JSON: ${{ secrets.PORTFOLIO_JSON }}
+          POLYGON_API_KEY: ${{ secrets.POLYGON_API_KEY }}
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+        run: |
+          : "${TELEGRAM_BOT_TOKEN:?Set the TELEGRAM_BOT_TOKEN secret}"
+          : "${TELEGRAM_CHAT_ID:?Set the TELEGRAM_CHAT_ID secret}"
+          : "${PORTFOLIO_JSON:?Set the PORTFOLIO_JSON secret}"
+          uv run --locked python -m stocks_agent.portfolio_alert --send-telegram >/dev/null
