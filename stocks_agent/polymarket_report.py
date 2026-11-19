@@ -20,19 +20,19 @@ def _format_elapsed(seconds: int) -> str:
     return f"{hours}h" if hours else f"{minutes}m"
 
 
-def _print_report(report: dict) -> None:
-    print(f"{report['ticker']} | {report['as_of_utc']} | Requested history {report['history_interval']}")
+def format_report(report: dict) -> str:
+    lines = [f"{report['ticker']} | {report['as_of_utc']} | Requested history {report['history_interval']}"]
     for warning in report["warnings"]:
-        print(f"  {warning}")
+        lines.append(f"  {warning}")
     if report.get("error"):
-        print(f"  {report['error']}")
-        return
+        lines.append(f"  {report['error']}")
+        return "\n".join(lines)
     if not report["markets"]:
-        print("  No matching open questions found in the search results.")
-        return
+        lines.append("  No matching open questions found in the search results.")
+        return "\n".join(lines)
     for number, market in enumerate(report["markets"], 1):
-        print(f"{number}. {market['question']}")
-        print(f"   24h volume {_format_volume(market['volume_24h_usd'])}"
+        lines.append(f"{number}. {market['question']}")
+        lines.append(f"   24h volume {_format_volume(market['volume_24h_usd'])}"
               f" | Lifetime volume {_format_volume(market['volume_total_usd'])}")
         for outcome in market["outcomes"]:
             probability = outcome["probability_pct"]
@@ -48,9 +48,10 @@ def _print_report(report: dict) -> None:
             if change is not None:
                 elapsed = _format_elapsed(outcome["history_elapsed_seconds"])
                 evolution = f"History vs. {elapsed} earlier ({change:+.2f} pp) | {evolution}"
-            print(f"   {outcome['outcome']} {current} implied | {evolution}")
+            lines.append(f"   {outcome['outcome']} {current} implied | {evolution}")
         if market["url"]:
-            print(f"   {market['url']}")
+            lines.append(f"   {market['url']}")
+    return "\n".join(lines)
 
 
 def main() -> int:
@@ -90,7 +91,7 @@ def main() -> int:
         for index, report in enumerate(reports):
             if index:
                 print()
-            _print_report(report)
+            print(format_report(report))
     return int(any(report.get("error") for report in reports))
 
 

@@ -5,13 +5,21 @@ news fallback chain (yfinance -> Polygon index -> Reddit/Grok), and the
 Telegram-ready digest formatting.
 """
 
+import os
 import unittest
 from unittest.mock import patch
 
-from stocks_agent.portfolio_alert import check_position, run_portfolio_check
+from stocks_agent.portfolio_alert import check_position, load_configured_portfolio, run_portfolio_check
 
 
 class PortfolioAlertTest(unittest.TestCase):
+    def test_workflow_portfolio_can_be_loaded_from_an_environment_secret(self):
+        with patch.dict(os.environ, {"PORTFOLIO_JSON": '{"positions":[{"ticker":"NVDA"}]}'}):
+            self.assertEqual(load_configured_portfolio()["positions"][0]["ticker"], "NVDA")
+        with patch.dict(os.environ, {"PORTFOLIO_JSON": '{"positions":[]}'}):
+            with self.assertRaises(ValueError):
+                load_configured_portfolio()
+
     def test_check_position_flags_high_pe(self) -> None:
         """A PE ratio above the configured max_pe_ratio produces one alert."""
         position = {"ticker": "NVDA", "max_pe_ratio": 50}

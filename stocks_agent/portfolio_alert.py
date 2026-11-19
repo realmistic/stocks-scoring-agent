@@ -32,8 +32,6 @@ import json
 import os
 from typing import Any
 
-import requests
-
 from .tools import (
     get_company_info_basic,
     get_historical_prices,
@@ -48,6 +46,27 @@ def load_portfolio(path: str) -> dict[str, Any]:
 
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def load_configured_portfolio(path: str | None = None) -> dict[str, Any]:
+    """Load an explicit file, an environment config, or the example portfolio."""
+    raw = os.getenv("PORTFOLIO_JSON")
+    try:
+        if path or not raw:
+            portfolio = load_portfolio(path or os.getenv("PORTFOLIO_PATH") or "examples/portfolio.json")
+        else:
+            portfolio = json.loads(raw)
+    except (OSError, ValueError):
+        raise ValueError("Could not load portfolio JSON. Check the file or PORTFOLIO_JSON.") from None
+    positions = portfolio.get("positions") if isinstance(portfolio, dict) else None
+    if not isinstance(positions, list) or not positions or any(
+        not isinstance(position, dict)
+        or not isinstance(position.get("ticker"), str)
+        or not position["ticker"].strip()
+        for position in positions
+    ):
+        raise ValueError("Portfolio JSON needs a nonempty positions list with a ticker in each position.")
+    return portfolio
 
 
 def check_position(position: dict[str, Any]) -> list[str]:
@@ -222,33 +241,19 @@ def run_portfolio_check(portfolio: dict[str, Any]) -> str:
 
 
 def send_telegram_message(
-    text: str,
-    bot_token: str | None = None,
-    chat_id: str | None = None,
-    timeout: int = 10,
+    text: str, bot_token: str | None = None, chat_id: str | None = None, timeout: int = 10
 ) -> dict[str, Any]:
-    """Send a plain-text message through the Telegram Bot API."""
+    """Send a portfolio digest through the Telegram adapter."""
+    from .telegram import send_telegram_message as send_message
 
-    token = bot_token or os.getenv("TELEGRAM_BOT_TOKEN")
-    target_chat_id = chat_id or os.getenv("TELEGRAM_CHAT_ID")
-    if not token or not target_chat_id:
-        raise ValueError("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.")
-
-    response = requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        json={"chat_id": target_chat_id, "text": text},
-        timeout=timeout,
-    )
-    response.raise_for_status()
-    return response.json()
+    return send_message(text, bot_token, chat_id, timeout)
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run a simple portfolio alert check.")
     parser.add_argument(
         "--portfolio",
-        default="examples/portfolio.json",
-        help="Path to portfolio JSON config.",
+        help="Portfolio JSON file. Defaults to PORTFOLIO_JSON, PORTFOLIO_PATH, or the example.",
     )
     parser.add_argument(
         "--send-telegram",
@@ -259,14 +264,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
+    from .telegram import TelegramAPIError, redact_provider_keys
+
     args = _build_arg_parser().parse_args()
-    portfolio = load_portfolio(args.portfolio)
-    digest = run_portfolio_check(portfolio)
-
-    print(digest)
-
-    if args.send_telegram:
-        send_telegram_message(digest)
+    try:
+        digest = run_portfolio_check(load_configured_portfolio(args.portfolio))
+        if args.send_telegram:
+            send_telegram_message(digest)
+        print(redact_provider_keys(digest))
+    except (ValueError, TelegramAPIError) as exc:
+        raise SystemExit(str(exc)) from None
 
 
 if __name__ == "__main__":

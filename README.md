@@ -113,9 +113,27 @@ print(agent.list_models()) # See recommended models
 - `qwen3:14b` (good) - Solid performance, requires 8GB+ RAM  
 - `llama3.1:8b` (fast) - Lightweight, requires 4GB+ RAM
 
+## Telegram and portfolio alerts
+
+Preview replies locally from the repo root. The preview calls the same tools as the bot and prints the reply to the terminal.
+
+```bash
+uv run python -m stocks_agent.telegram --preview '/tools'
+uv run python -m stocks_agent.telegram --preview '/polymarket NVDA'
+uv run python -m stocks_agent.telegram --preview '/portfolio' --portfolio examples/portfolio.json
+uv run python -m stocks_agent.telegram --interactive
+uv run python -m stocks_agent.portfolio_alert --portfolio examples/portfolio.json
+```
+
+To try it in Telegram from your computer, create a bot with BotFather and send it `/start`. Set `TELEGRAM_BOT_TOKEN` and your numeric private `TELEGRAM_CHAT_ID` in your local environment, then run `uv run python -m stocks_agent.telegram`. If you need your chat ID, use Telegram's `getUpdates` with the bot token before starting the bot and read `message.chat.id` from your update. Run one polling process per bot token. For later hosting, run the same command as a persistent worker and configure those variables as runtime secrets. [Telegram bot setup](https://core.telegram.org/bots/tutorial) · [Receiving updates](https://core.telegram.org/bots/api#getupdates)
+
+Send `/help` for commands and `/tools` for function signatures. `/tool` accepts a function name and JSON arguments. Plain questions and `/ask` use the SimpleAgent. `/chat` keeps context in memory until `/reset` or a restart. `/analyze` uses the StructuredAgent and returns its narrative. These three agents use `OPENAI_API_KEY`. `/local` uses the FreeAgent through a reachable Ollama service. Set `OLLAMA_MODEL` if you use a model other than `qwen3:32b`. Individual tools use their usual provider credentials.
+
+Keep private portfolio configuration in a file outside the repo and set `PORTFOLIO_PATH`, or set `PORTFOLIO_JSON` to its contents. `--portfolio` selects an explicit file. The example portfolio is used when no portfolio is configured.
+
 ## Import an IBKR portfolio
 
-Import an Interactive Brokers PortfolioAnalyst PDF locally, then query the saved holdings and reported P&L from the command line.
+Send an Interactive Brokers PortfolioAnalyst PDF to the bot as a document in the configured private chat. Then ask for `/holdings` or `/pnl`. The PDF goes through Telegram when uploaded there. For a local import you can keep the PDF on your computer and use the same parser from the command line.
 
 ```bash
 uv sync --locked

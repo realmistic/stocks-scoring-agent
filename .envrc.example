@@ -15,4 +15,10 @@ export XAI_API_KEY='your-xai-api-key-here'
 # This email will be used to identify yourself when making requests to SEC's EDGAR system
 export SEC_IDENTITY_EMAIL='your-email@example.com'
 
+# Optional local Telegram bot credentials
+# export TELEGRAM_BOT_TOKEN='your-bot-token'
+# export TELEGRAM_CHAT_ID='your-private-chat-id'
+# export PORTFOLIO_PATH='/absolute/path/to/your/private-portfolio.json'
+# export PORTFOLIO_DB_PATH='/absolute/path/to/private/portfolio.sqlite3'
+
 # Add other API keys or environment variables as needed
