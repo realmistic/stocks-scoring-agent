@@ -503,7 +503,8 @@ def build_polygon_news_index(api_calls: int = 5, news_per_call: int = 1000) -> d
                 max_date = cur.published_utc.min()
 
             except requests.exceptions.RequestException as e:
-                print(f"API call {i+1} failed: {e}")
+                # The news URL contains the API key.
+                print(f"Polygon API call {i+1} failed ({type(e).__name__}).")
                 continue
 
         if all_news is None or all_news.empty:
@@ -560,13 +561,9 @@ def search_news_by_ticker(ticker: str, query: str = "", num_results: int = 30) -
     global _news_index
 
     if _news_index is None:
-        # build the index automatically if not present
         result = build_polygon_news_index(api_calls=5)
-        pprint(result)
-        # return {
-        #     "ticker": ticker,
-        #     "error": "News index not built. Call build_polygon_news_index() first."
-        # }
+        if "error" in result:
+            return {"ticker": ticker, "error": result["error"]}
 
     try:
         results = _news_index.search( # type: ignore
@@ -607,13 +604,9 @@ def search_news_by_query(query: str, num_results: int = 30) -> dict[str, Any]:
     global _news_index
 
     if _news_index is None:
-        # build the index automatically if not present
         result = build_polygon_news_index(api_calls=5)
-        pprint(result)
-        # return {
-        #     "query": query,
-        #     "error": "News index not built. Call build_polygon_news_index() first."
-        # }
+        if "error" in result:
+            return {"query": query, "error": result["error"]}
 
     try:
         results = _news_index.search( # type: ignore
