@@ -155,9 +155,6 @@ class ConversationAgent:
         if self.track_tickers:
             self._extract_tickers(question)
 
-        # Build context from history
-        context = self.history[-1].new_items if self.history else None
-
         # Auto-inject ticker context for follow-up questions
         auto_context_msg = None
         if auto_context and self.current_ticker and not self._has_ticker(question):
@@ -170,11 +167,13 @@ class ConversationAgent:
                 question = f"For {self.current_ticker}: {question}"
                 auto_context_msg = f"💡 Auto-context: Analyzing {self.current_ticker}"
 
-        # Run the agent with context
+        # Pass previous messages as input. The SDK's context argument is for tool state.
+        model_input = question
+        if self.history:
+            model_input = self.history[-1].to_input_list() + [{"role": "user", "content": question}]
         results = await self.runner.run(
             self.agent,
-            input=question,
-            context=context
+            input=model_input,
         )
 
         # Save to history
