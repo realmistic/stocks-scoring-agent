@@ -113,6 +113,21 @@ print(agent.list_models()) # See recommended models
 - `qwen3:14b` (good) - Solid performance, requires 8GB+ RAM  
 - `llama3.1:8b` (fast) - Lightweight, requires 4GB+ RAM
 
+## Import an IBKR portfolio
+
+Import an Interactive Brokers PortfolioAnalyst PDF locally, then query the saved holdings and reported P&L from the command line.
+
+```bash
+uv sync --locked
+uv run python -m stocks_agent.portfolio import /path/to/statement.pdf
+uv run python -m stocks_agent.portfolio holdings
+uv run python -m stocks_agent.portfolio pnl
+```
+
+Use a PortfolioAnalyst PDF with **Open Position Summary** and **Performance by Symbol**. The import stores dated holdings, IBKR-reported realized and unrealized P&L by symbol, and grouped buy/sell totals when the Trade Summary is present. An execution-level Activity Flex export is needed to build a trade ledger and rank individual trades. [IBKR Trade Summary](https://ibkrguides.com/reportingreference/reportguide/tradesummary_pa.htm) · [Activity Flex Query](https://ibkrguides.com/reportingreference/reportguide/activity%20flex%20query%20reference.htm)
+
+Each database holds one portfolio's history. The default path is `.portfolio/portfolio.sqlite3`, which Git ignores. Use `PORTFOLIO_DB_PATH` to select a different database. For a hosted worker, set it to a file on a persistent volume. The displayed portfolio is selected by the statement date. Reimporting the same snapshot is safe, and a corrected snapshot with the same date takes precedence for that date. The app stores the extracted tables locally and does not send them to a model.
+
 ## Polymarket stock questions
 
 Ask the repo's `$polymarket` skill for the top open questions about a ticker or portfolio. You can also ask `SimpleAgent`, `ConversationAgent`, or `FreeAgent` to show a stock's Polymarket markets, or run the report directly.

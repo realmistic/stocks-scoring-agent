@@ -15,4 +15,5 @@ dependencies = [
     "minsearch>=0.0.1",
     "ollama>=0.6.2",
     "edgartools>=1.0.0",
+    "pypdf>=6.10,<7",
 ]
