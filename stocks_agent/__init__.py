@@ -24,6 +24,7 @@ from .tools import (
     get_twitter_posts_by_engagement,
     get_reddit_discussions_by_impact,
     get_social_sentiment,
+    get_assetfeed_sentiment,
     # NEW: SEC filing analysis
     get_sec_filing
 )
@@ -49,6 +50,7 @@ __all__ = [
     'get_twitter_posts_by_engagement',
     'get_reddit_discussions_by_impact',
     'get_social_sentiment',
+    'get_assetfeed_sentiment',
     'get_polymarket_stock_markets',
     'get_sec_filing'
 ]
