@@ -7,6 +7,7 @@ from urllib.parse import quote
 import yfinance as yf
 from typing import Dict, Any, List, Optional, Literal
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 import pandas as pd
 import re
 from io import StringIO
@@ -396,6 +397,362 @@ def get_historical_prices(ticker: str, period: str = '1y', interval: str = '1d')
         'momentum': momentum,
         'data_points': len(hist),
     }
+
+
+def _daily_return_gauge(
+    history: pd.DataFrame, sessions: int, history_years: int, as_of: date,
+    market_today: date, include_distribution: bool,
+) -> dict[str, Any]:
+    """Rank daily price returns using only observations preceding each session."""
+    closes = pd.to_numeric(history['Close'], errors='coerce').copy()
+    closes.index = pd.to_datetime(closes.index)
+    if closes.index.tz is not None:
+        closes.index = closes.index.tz_convert('America/New_York').tz_localize(None)
+    closes.index = closes.index.normalize()
+    closes = closes[~closes.index.duplicated(keep='last')].sort_index()
+    closes = closes.loc[closes.index <= pd.Timestamp(as_of)]
+    closes = closes.where(closes.map(lambda value: isfinite(value) and value > 0))
+    # Preserve missing rows so a gap is never reported as a one-session return.
+    returns = closes.pct_change(fill_method=None).mul(100).dropna()
+    rows = []
+    distribution = []
+    for session, value in returns.tail(sessions).items():
+        prior = returns.loc[
+            (returns.index >= session - pd.DateOffset(years=history_years))
+            & (returns.index < session)
+        ]
+        if len(prior) < 20:
+            continue
+        count = int((prior <= value).sum())
+        percentile = count / len(prior) * 100
+        rows.append({
+            'date': session.date().isoformat(),
+            'close': float(closes.loc[session]),
+            'return_pct': float(value),
+            'percentile': percentile,
+            'equal_or_worse_count': count,
+            'sample_size': len(prior),
+            'baseline_start': prior.index[0].date().isoformat(),
+            'baseline_end': prior.index[-1].date().isoformat(),
+            'status': 'provisional' if session.date() == market_today else 'historical',
+        })
+        if include_distribution:
+            distribution = [
+                {'date': day.date().isoformat(), 'return_pct': float(daily_return)}
+                for day, daily_return in prior.items()
+            ]
+    if not rows:
+        return {'error': 'Not enough valid daily prices: need at least 20 earlier daily returns.'}
+    result = {'days': rows, 'latest_session': rows[-1]['date'], 'warnings': []}
+    if len(rows) < sessions:
+        result['warnings'].append(f'Only {len(rows)} of {sessions} requested sessions have enough history.')
+    if rows[-1]['date'] != as_of.isoformat():
+        result['warnings'].append(
+            f"No daily bar for {as_of.isoformat()}; latest available session is {rows[-1]['date']}. "
+            'This may be a non-trading day or delayed/missing provider data.'
+        )
+    if include_distribution:
+        result['distribution'] = distribution
+    return result
+
+
+def get_market_daily_gauge(
+    ticker: str = '^GSPC', sessions: int = 7, history_years: int = 10,
+    as_of: Optional[str] = None, include_distribution: bool = False,
+) -> Dict[str, Any]:
+    """Compare recent daily price returns with the preceding historical distribution.
+
+    Args:
+        ticker: Yahoo ticker; defaults to the S&P 500 price index (^GSPC).
+        sessions: Number of recent trading sessions, from 1 to 31 (not calendar days).
+        history_years: Rolling calendar years of history per session, from 1 to 50.
+        as_of: Inclusive YYYY-MM-DD cutoff; defaults to today's New York date.
+        include_distribution: Include baseline daily returns for the latest session's chart.
+
+    Percentile is 100 * count(historical return <= session return) / sample size.
+    Each session excludes itself and all later observations from its baseline.
+    Returns use unadjusted closes: price performance, excluding dividends. Current
+    New York date bars are conservatively provisional, including after the close;
+    Yahoo data may be delayed. This is an empirical frequency, not a forecast or
+    a probability density at an exact return. No normal distribution is assumed.
+    """
+    ticker = normalize_ticker(ticker)
+    if not ticker:
+        return {'error': 'A ticker is required.'}
+    if type(sessions) is not int or not 1 <= sessions <= 31:
+        return {'ticker': ticker, 'error': 'sessions must be an integer from 1 to 31.'}
+    if type(history_years) is not int or not 1 <= history_years <= 50:
+        return {'ticker': ticker, 'error': 'history_years must be an integer from 1 to 50.'}
+    now = datetime.now(timezone.utc)
+    market_today = now.astimezone(ZoneInfo('America/New_York')).date()
+    try:
+        cutoff = date.fromisoformat(as_of) if as_of is not None else market_today
+        if as_of is not None and cutoff.isoformat() != as_of:
+            raise ValueError
+    except (ValueError, TypeError):
+        return {'ticker': ticker, 'error': 'as_of must be a YYYY-MM-DD date.'}
+    if cutoff > market_today:
+        return {'ticker': ticker, 'error': 'as_of cannot be after today in New York.'}
+    start = pd.Timestamp(cutoff) - pd.DateOffset(years=history_years) - timedelta(days=sessions * 3 + 20)
+    try:
+        history = yf.Ticker(ticker).history(
+            start=start.date().isoformat(), end=(cutoff + timedelta(days=1)).isoformat(),
+            interval='1d', auto_adjust=False, actions=False, timeout=20,
+        )
+        if history.empty or 'Close' not in history:
+            return {'ticker': ticker, 'error': 'No daily price data available from Yahoo Finance.'}
+        result = _daily_return_gauge(
+            history, sessions, history_years, cutoff, market_today, include_distribution,
+        )
+    except Exception as exc:
+        return {'ticker': ticker, 'error': f'Could not build daily return gauge: {exc}'}
+    return {
+        'ticker': ticker,
+        'source': 'Yahoo Finance via yfinance',
+        'source_url': f'https://finance.yahoo.com/quote/{quote(ticker, safe="")}/history/',
+        'fetched_at': now.isoformat(),
+        'as_of': cutoff.isoformat(),
+        'history_years': history_years,
+        'return_type': 'close-to-close price return, excluding dividends',
+        'percentile_definition': 'Share of earlier daily returns less than or equal to this return, in percent.',
+        **result,
+    }
+
+
+def _stock_market_comparison(
+    stock_returns: pd.Series, market_returns: pd.Series, session: pd.Timestamp,
+    lookback_sessions: int,
+) -> dict[str, Any]:
+    """OLS market sensitivity and the held-out session's residual surprise."""
+    paired = pd.concat(
+        [stock_returns.rename('stock'), market_returns.rename('market')], axis=1,
+    ).replace([float('inf'), -float('inf')], float('nan')).dropna()
+    if session not in paired.index:
+        return {'error': f'No matching stock and benchmark daily return for {session.date()}.'}
+    training = paired.loc[paired.index < session].tail(lookback_sessions)
+    if len(training) < 60:
+        return {'error': f'Only {len(training)} paired earlier sessions; need at least 60.'}
+    variance = float(training['market'].var(ddof=1))
+    if variance <= 1e-12:
+        return {'error': 'Benchmark returns have no usable variation to estimate beta.'}
+    beta = float(training['stock'].cov(training['market']) / variance)
+    alpha = float(training['stock'].mean() - beta * training['market'].mean())
+    residuals = training['stock'] - (alpha + beta * training['market'])
+    residual_std = float((residuals.pow(2).sum() / (len(training) - 2)) ** 0.5)
+    observed = float(paired.loc[session, 'stock'])
+    market = float(paired.loc[session, 'market'])
+    expected = alpha + beta * market
+    residual = observed - expected
+    correlation = float(training['stock'].corr(training['market']))
+    return {
+        'date': session.date().isoformat(),
+        'return_pct': observed,
+        'benchmark_return_pct': market,
+        'vs_index_pp': observed - market,
+        'beta': beta,
+        'correlation': correlation if isfinite(correlation) else None,
+        'alpha_daily_pct': alpha,
+        'expected_return_pct': expected,
+        'vs_beta_pp': residual,
+        'residual_std_pct': residual_std,
+        'residual_z': residual / residual_std if residual_std > 1e-8 else None,
+        'sample_size': len(training),
+        'baseline_start': training.index[0].date().isoformat(),
+        'baseline_end': training.index[-1].date().isoformat(),
+    }
+
+
+def _stock_period_comparison(stock_returns: pd.Series, market_returns: pd.Series,
+                             sessions: pd.DatetimeIndex, lookback_sessions: int,
+                             aggregation: str = 'cumulative') -> dict[str, Any]:
+    """Fit before the whole evaluation window; compound returns or average daily returns."""
+    fit = _stock_market_comparison(stock_returns, market_returns, sessions[0], lookback_sessions)
+    if fit.get('error'):
+        return fit
+    observed = stock_returns.reindex(sessions)
+    market = market_returns.reindex(sessions)
+    if observed.isna().any() or market.isna().any():
+        return {'error': 'Incomplete matching returns within the evaluation window.'}
+    expected = fit['alpha_daily_pct'] + fit['beta'] * market
+    if (expected <= -100).any():
+        return {'error': 'The beta model predicts an invalid return at or below -100%.'}
+    aggregate = (lambda series: float(series.mean())) if aggregation == 'average_daily' else (
+        lambda series: float(((1 + series / 100).prod() - 1) * 100))
+    actual, predicted, index_return = map(aggregate, (observed, expected, market))
+    return {**fit, 'date': sessions[-1].date().isoformat(), 'return_pct': actual,
+            'expected_return_pct': predicted, 'benchmark_return_pct': index_return,
+            'vs_beta_pp': actual - predicted, 'vs_index_pp': actual - index_return,
+            'residual_z': fit['residual_z'] if len(sessions) == 1 else None,
+            'mean_daily_residual_pct': float((observed - expected).mean()),
+            'daily': [{'date': day.date().isoformat(), 'return_pct': float(observed.loc[day]),
+                       'expected_return_pct': float(expected.loc[day]),
+                       'benchmark_return_pct': float(market.loc[day])} for day in sessions]}
+
+
+def get_stock_market_comparison(
+    tickers: List[str], benchmark: str = '^GSPC', as_of: Optional[str] = None,
+    lookback_sessions: int = 252, window_sessions: int = 1,
+    aggregation: Literal['cumulative', 'average_daily'] = 'cumulative',
+) -> Dict[str, Any]:
+    """Rank stocks against an index, both directly and after adjusting for beta.
+
+    Args:
+        tickers: Up to 50 Yahoo tickers, ideally US-listed USD stocks for ^GSPC.
+        benchmark: Yahoo index or ETF ticker, default S&P 500 price index.
+        as_of: Inclusive YYYY-MM-DD cutoff, default today's New York date.
+        lookback_sessions: Earlier paired daily sessions for OLS, from 60 to 756.
+        window_sessions: Evaluation window, from 1 to 252 trading sessions.
+        aggregation: Compound window returns or take the arithmetic mean daily return.
+
+    Fit stock return = alpha + beta * index return on earlier data only. The
+    entire evaluation window is held out. vs_index_pp is actual stock minus index return;
+    vs_beta_pp is actual minus fitted return. residual_z divides that residual by
+    the training regression's residual standard deviation (n - 2 degrees of
+    freedom). A positive residual means better than the beta model expected.
+    This descriptive z-score is not a tail probability or significance test and
+    is only returned for a single-session evaluation. For multiple sessions,
+    compound actual and predicted daily returns, or average them arithmetically.
+    Price returns exclude dividends. No FX conversion, portfolio weighting,
+    short-position sign adjustment, or intraday timestamp alignment is applied.
+    Missing/stale stocks are reported individually, never filled with zero.
+    """
+    if not isinstance(tickers, list) or not tickers or any(not isinstance(t, str) or not t.strip() for t in tickers):
+        return {'error': 'Provide a nonempty list of stock ticker strings.'}
+    tickers = list(dict.fromkeys(normalize_ticker(t) for t in tickers))
+    if len(tickers) > 50:
+        return {'error': 'Compare at most 50 stock tickers at once.'}
+    if type(lookback_sessions) is not int or not 60 <= lookback_sessions <= 756:
+        return {'error': 'lookback_sessions must be an integer from 60 to 756.'}
+    if type(window_sessions) is not int or not 1 <= window_sessions <= 252 or aggregation not in {'cumulative', 'average_daily'}:
+        return {'error': 'Use 1 to 252 evaluation sessions and cumulative or average_daily aggregation.'}
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(ZoneInfo('America/New_York')).date()
+    try:
+        cutoff = date.fromisoformat(as_of) if as_of is not None else today
+        if as_of is not None and cutoff.isoformat() != as_of:
+            raise ValueError
+    except (ValueError, TypeError):
+        return {'error': 'as_of must be a YYYY-MM-DD date.'}
+    if cutoff > today:
+        return {'error': 'as_of cannot be after today in New York.'}
+    benchmark = normalize_ticker(benchmark)
+    symbols = list(dict.fromkeys([benchmark, *tickers]))
+    try:
+        data = yf.download(
+            symbols, start=(cutoff - timedelta(days=(lookback_sessions + window_sessions) * 2 + 45)).isoformat(),
+            end=(cutoff + timedelta(days=1)).isoformat(), interval='1d',
+            auto_adjust=False, actions=False, group_by='column', threads=True, progress=False, timeout=20,
+        )
+        closes = data['Close'].copy()
+        if isinstance(closes, pd.Series):
+            closes = closes.to_frame(name=symbols[0])
+        closes.index = pd.to_datetime(closes.index)
+        if closes.index.tz is not None:
+            closes.index = closes.index.tz_convert('America/New_York').tz_localize(None)
+        closes.index = closes.index.normalize()
+        closes = closes[~closes.index.duplicated(keep='last')].sort_index().loc[:pd.Timestamp(cutoff)]
+        closes = closes.apply(pd.to_numeric, errors='coerce')
+        closes = closes.where((closes > 0) & (closes < float('inf')))
+        returns = closes.pct_change(fill_method=None).mul(100)
+        market = returns[benchmark].dropna()
+        if market.empty:
+            return {'error': 'No usable benchmark daily returns from Yahoo Finance.'}
+        session = market.index[-1]
+        if len(market) < window_sessions:
+            return {'error': 'Not enough benchmark sessions for the requested evaluation window.'}
+        evaluation = market.tail(window_sessions).index
+        baseline = market.loc[market.index < evaluation[0]].tail(lookback_sessions)
+        if len(baseline) < 60:
+            return {'error': 'Need at least 60 earlier benchmark sessions to estimate beta.'}
+        market_std = float(baseline.std(ddof=1))
+        rows, errors = [], []
+        for ticker in tickers:
+            row = _stock_period_comparison(
+                returns[ticker] if ticker in returns else pd.Series(dtype=float),
+                market, evaluation, lookback_sessions, aggregation,
+            )
+            row['ticker'] = ticker
+            if not row.get('error'):
+                row['close'] = float(closes.loc[session, ticker])
+                row['previous_close'] = float(closes[ticker].shift(1).loc[session])
+                row['start_close'] = float(closes[ticker].shift(1).loc[evaluation[0]])
+                for daily in row['daily']:
+                    daily['close'] = float(closes.loc[pd.Timestamp(daily['date']), ticker])
+            (errors if row.get('error') else rows).append(row)
+    except Exception as exc:
+        return {'error': f'Could not compare stock and benchmark returns: {exc}'}
+    return {
+        'benchmark': benchmark,
+        'date': session.date().isoformat(),
+        'benchmark_return_pct': float(market.reindex(evaluation).mean()) if aggregation == 'average_daily' else float(((1 + market.reindex(evaluation) / 100).prod() - 1) * 100),
+        'benchmark_z': float((market.loc[session] - baseline.mean()) / market_std) if window_sessions == 1 and market_std > 1e-8 else None,
+        'status': 'provisional' if session.date() == today else 'historical',
+        'fetched_at': now.isoformat(),
+        'source': 'Yahoo Finance via yfinance',
+        'lookback_sessions': lookback_sessions,
+        'window_sessions': window_sessions, 'aggregation': aggregation,
+        'period_start': closes.index[closes.index.get_loc(evaluation[0]) - 1].date().isoformat(),
+        'first_return_date': evaluation[0].date().isoformat(),
+        'benchmark_start_close': float(closes[benchmark].shift(1).loc[evaluation[0]]),
+        'benchmark_daily': [{'date': day.date().isoformat(), 'close': float(closes.loc[day, benchmark])} for day in evaluation],
+        'stocks': sorted(rows, key=lambda row: row['vs_beta_pp'], reverse=True),
+        'errors': errors,
+    }
+
+
+def get_daily_close_series(
+    tickers: List[str], start: str, end: str, benchmark: str = '^GSPC',
+) -> Dict[str, Any]:
+    """Fetch inclusive daily Yahoo closes for a complete fixed-holdings replay.
+
+    Args:
+        tickers: Up to 50 Yahoo stock/ETF symbols.
+        start: Inclusive YYYY-MM-DD start, at most five years before end.
+        end: Inclusive YYYY-MM-DD end, no later than today's New York date.
+        benchmark: Benchmark ticker, default S&P 500 price index.
+
+    Returns dated price records. Missing prices are an error, never zero-filled.
+    Yahoo Close is used without dividend adjustment, matching the price index.
+    """
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+        if first.isoformat() != start or last.isoformat() != end:
+            raise ValueError
+        if not first < last <= datetime.now(ZoneInfo('America/New_York')).date() or (last - first).days > 1830:
+            raise ValueError
+    except (ValueError, TypeError):
+        return {'error': 'Use YYYY-MM-DD dates: start before end, end no later than today, span at most five years.'}
+    if not isinstance(tickers, list) or not tickers or len(tickers) > 50 or any(not isinstance(t, str) or not t.strip() for t in tickers):
+        return {'error': 'Provide between 1 and 50 ticker strings.'}
+    symbols = list(dict.fromkeys([normalize_ticker(benchmark), *(normalize_ticker(t) for t in tickers)]))
+    try:
+        data = yf.download(
+            symbols, start=start, end=(last + timedelta(days=1)).isoformat(), interval='1d',
+            auto_adjust=False, actions=False, group_by='column', threads=True, progress=False, timeout=20,
+        )
+        closes = data['Close'].copy()
+        if isinstance(closes, pd.Series):
+            closes = closes.to_frame(name=symbols[0])
+        closes.index = pd.to_datetime(closes.index)
+        if closes.index.tz is not None:
+            closes.index = closes.index.tz_convert('America/New_York').tz_localize(None)
+        closes = closes.sort_index().loc[start:end]
+        closes = closes.loc[~closes.index.duplicated(keep='last')].reindex(columns=symbols)
+        closes = closes.apply(pd.to_numeric, errors='coerce')
+        closes = closes.loc[closes[symbols[0]].notna()]
+        missing = [symbol for symbol in symbols if not closes[symbol].map(lambda p: isfinite(p) and p > 0).all()]
+        if missing:
+            return {'error': 'Incomplete daily price coverage: ' + ', '.join(missing)}
+        if len(closes) < 2:
+            return {'error': 'Need at least two shared daily closes in the selected date range.'}
+        return {
+            'benchmark': symbols[0], 'source': 'Yahoo Finance Close, excluding dividends',
+            'fetched_at': datetime.now(timezone.utc).isoformat(),
+            'prices': [{'date': day.date().isoformat(), 'prices': {s: float(row[s]) for s in symbols}}
+                       for day, row in closes.iterrows()],
+        }
+    except Exception as exc:
+        return {'error': f'Could not retrieve daily closes: {exc}'}
 
 
 def get_ticker_news(ticker: str, limit: int = 50) -> Dict[str, Any]:
@@ -1919,6 +2276,9 @@ try:
     get_earnings_dates_tool = function_tool(get_earnings_dates)
     get_earnings_analysis_tool = function_tool(get_earnings_analysis)
     get_historical_prices_tool = function_tool(get_historical_prices)
+    get_market_daily_gauge_tool = function_tool(get_market_daily_gauge)
+    get_stock_market_comparison_tool = function_tool(get_stock_market_comparison)
+    get_daily_close_series_tool = function_tool(get_daily_close_series)
     get_ticker_news_tool = function_tool(get_ticker_news)
     search_news_by_ticker_tool = function_tool(search_news_by_ticker)
     search_news_by_query_tool = function_tool(search_news_by_query)
@@ -1943,6 +2303,9 @@ try:
         get_earnings_dates_tool,
         get_earnings_analysis_tool,
         get_historical_prices_tool,
+        get_market_daily_gauge_tool,
+        get_stock_market_comparison_tool,
+        get_daily_close_series_tool,
         get_ticker_news_tool,
         search_news_by_ticker_tool,
         search_news_by_query_tool,

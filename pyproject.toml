@@ -17,3 +17,10 @@ dependencies = [
     "edgartools>=1.0.0",
     "pypdf>=6.10,<7",
 ]
+
+[project.optional-dependencies]
+dashboard = [
+    "kaleido>=1,<2",
+    "plotly>=6,<7",
+    "streamlit>=1.50,<2",
+]

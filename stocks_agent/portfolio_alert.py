@@ -53,7 +53,8 @@ def load_configured_portfolio(path: str | None = None) -> dict[str, Any]:
     raw = os.getenv("PORTFOLIO_JSON")
     try:
         if path or not raw:
-            portfolio = load_portfolio(path or os.getenv("PORTFOLIO_PATH") or "examples/portfolio.json")
+            default = '.portfolio/portfolio.json' if os.path.isfile('.portfolio/portfolio.json') else 'examples/portfolio.json'
+            portfolio = load_portfolio(path or os.getenv("PORTFOLIO_PATH") or default)
         else:
             portfolio = json.loads(raw)
     except (OSError, ValueError):
