@@ -113,6 +113,47 @@ print(agent.list_models()) # See recommended models
 - `qwen3:14b` (good) - Solid performance, requires 8GB+ RAM  
 - `llama3.1:8b` (fast) - Lightweight, requires 4GB+ RAM
 
+## Streamlit market dashboard
+
+The separated contributor view places top positive and negative holdings side by side, then shows a full-width **Neutral contributors** chart underneath. Neutral contains every holding outside the top N winners and top N losers, including smaller positive, negative and zero contributors, with individual ticker labels. These three groups partition the portfolio without overlap; changing the top-N slider changes their membership. Neutral is a remainder category, not a statistical threshold. The **Neutral only** view and interactive HTML export support the same chart.
+
+The sidebar date is the market viewing date and defaults to today in New York. Import timestamps and statement dates are shown separately. Holdings are assumed unchanged until reimport: Yahoo daily closes refresh their values and daily P&L without a new report each day. Reported TWR history is extended with dotted price-only estimates after the statement date, using constant quantities and cash. The benchmark extension uses price-index returns after the report's SPXTR total returns. Today’s daily bar is provisional. Reimport when holdings or quantities change; estimates exclude later trades, dividends, fees, FX and accrual changes. Reimporting also records the latest import timestamp without duplicating the snapshot.
+
+Replay controls separate **positive and negative contributors** into two charts by default, with All/Positive only/Negative only alternatives. **Growth basis** switches between relative performance against the S&P 500 and absolute stock price growth. Classification uses the contribution at the selected end date, so cohort membership stays fixed across the chart. Each cohort has its own top-N selection, Other remainder and total line. Relative contribution can be positive while a stock is falling if it falls less than the benchmark. The actual reported-history view also shows the peak return gap, latest gap and change, with correctly rebased portfolio/index returns since the peak. **Replay from reported gap peak** selects that interval for the fixed-quantity scenario; it does not reconstruct actual historical trading attribution. The cumulative return gap is distinct from regression alpha.
+
+The reported-history selector can show the portfolio-minus-SPXTR return gap in percentage points. **Stocks behind the gap** adds an interactive, explicitly hypothetical replay of the latest snapshot quantities. Choose dates, build the chart, select top contributors, switch USD/percentage points, zoom with the range slider, and toggle legend groups. Positive and negative contributions stack separately; the dark net line includes all holdings and the remainder is retained as Other. Each stock's dollar gap equals its fixed-quantity price P&L minus the index P&L on that stock's starting value. Cash's opportunity cost is also included. Ranking uses absolute contributions at the selected end date. This replay cannot attribute the actual historical return line because historical position sizes and executions are unavailable. It uses Yahoo Close and the S&P 500 price index, excluding dividends, fees, FX and cash flows; the reported history instead uses IBKR TWR and SPXTR total return.
+
+Start the local dashboard from the repository root:
+
+```bash
+uv sync --extra dashboard
+uv run --extra dashboard python -m streamlit run stocks_agent/dashboard.py
+```
+
+The first view shows the S&P 500 daily-return gauge, the last seven **trading sessions**, and a Plotly Express historical distribution. Choose the date, session count, and history window in the sidebar. The percentile is the share of earlier daily returns that were equal or worse: a 3% reading means a bottom-3% day in that sample. Each scored session uses only its preceding history. No normal distribution is assumed, and historical frequency is not a forecast. Today's New York daily bar is conservatively marked provisional, including after the close; Yahoo quotes can be delayed or revised. Weekends and missing data show the latest available date explicitly.
+
+The stock comparison shows which stocks beat the index directly and which beat their **beta-adjusted expectation**. Choose cumulative returns (30 trading sessions by default, configurable), the arithmetic average of 30 daily returns, or the latest session. It fits `stock return = alpha + beta × index return` on the preceding 252 paired sessions by default, excluding the entire measurement window. Cumulative mode compounds daily actual/model returns; the mean daily percentage return is not cumulative return divided by 30. For example, with index −2%, beta 2, and alpha near zero, a stock falling 3% is 1 percentage point ahead of its expected −4% move. Single-session residual z divides that difference by the historical regression residual standard deviation. Multi-session views show mean daily residual instead of reusing a daily z. Correlation describes consistency of co-movement, while beta measures sensitivity.
+
+Enter your US-listed USD tickers and select **Compare stocks**. Defaults come from USD stock/ETF positions in the saved local IBKR snapshot, then the configured alert portfolio, otherwise clearly labeled examples. This compares stock price returns, excluding dividends, FX, holding weights and short-position P&L. It does not calculate an aggregate portfolio beta. Missing, stale and short-history stocks are reported separately. These public market data views need no model API key. Data is cached for five minutes; **Refresh prices** reloads both views.
+
+Bubble area shows current gross holding weight. A separate dollar contribution chart compares covered remaining positions with the S&P 500 or their beta models. Contributions use unchanged quantities over the measurement window or certified remaining buys entering on their actual dates. Holdings whose remaining lots cannot be established after intervening trades are excluded with explicit coverage. Sold shares and cash opportunity cost are excluded. New-buy index/model alternatives start at the purchase-date close. Average daily dollars equal cumulative window P&L divided by session count; percentage returns use arithmetic daily means. Dollar bars sum to the displayed covered-holdings total. Contributions divided by current estimated NAV are size comparisons, not historical TWR attribution.
+
+Portfolio navigation stays in the initially open left sidebar while the main page scrolls. In **Realised · sales**, **All sales / Exclude VOO** filters the headline realised total, cumulative sale P&L curve and table together. NAV reconciliation retains the complete broker totals. Excluding VOO does not remove pre-year accrued gains in other tickers' realised cost-basis P&L.
+
+Charts support zoom, hover, and the Plotly camera download. The export panel creates an offline interactive HTML snapshot or a PNG using Kaleido and a local Chrome/Chromium installation. Reusable data and chart functions are available from Python for future portfolio alerts and Telegram attachments; no automatic image delivery is enabled.
+
+```python
+from stocks_agent import get_market_daily_gauge, get_stock_market_comparison
+from stocks_agent.charts import render_market_snapshot_png
+
+report = get_market_daily_gauge(as_of="2026-11-19", include_distribution=True)
+if not report.get("error"):
+    png_bytes = render_market_snapshot_png(report)
+comparison = get_stock_market_comparison(["NVDA", "AAPL"], as_of="2026-11-19")
+```
+
+Run the regression and optional dashboard smoke tests with `uv run --extra dashboard python -m unittest discover -s tests -v`. The standard test command also works without the dashboard extra and skips its UI checks. [Plotly image export](https://plotly.com/python/static-image-export/) · [Streamlit charts](https://docs.streamlit.io/develop/api-reference/charts/st.plotly_chart)
+
 ## Telegram and portfolio alerts
 
 Preview replies locally from the repo root. The preview calls the same tools as the bot and prints the reply to the terminal.
@@ -134,6 +175,32 @@ Keep private portfolio configuration in a file outside the repo and set `PORTFOL
 The [portfolio alert workflow](.github/workflows/portfolio-alert.yml) is set for **22:15 Europe/Dublin, Monday through Friday**, once the workflow is on the default branch. In GitHub Actions, add repository secrets named `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and `PORTFOLIO_JSON`. Add `POLYGON_API_KEY` and `XAI_API_KEY` if you use those news fallbacks. A manual workflow run previews the example by default. Enable its `send_telegram` input to test delivery with your real config. [Workflow scheduling](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onschedule)
 
 ## Import an IBKR portfolio
+
+A detailed PortfolioAnalyst **daily CSV** can import holdings, cost basis, grouped trade totals, and actual daily portfolio and SPXTR returns. To also write the private configuration used by alerts:
+
+```bash
+uv run python -m stocks_agent.portfolio import /path/to/detailed-report.csv --config .portfolio/portfolio.json
+```
+
+The default alert config prefers `.portfolio/portfolio.json` when present; explicit `--portfolio`, `PORTFOLIO_PATH` and `PORTFOLIO_JSON` keep their precedence. Private imports remain under the ignored `.portfolio/` directory. The importer reconciles holdings plus the report's cash balance to ending NAV, skips subtotal rows, and safely reimports an identical report. Reports covering overlapping periods remain snapshots; their aggregated trade summaries are never added together as executions.
+
+For dated trades, remaining cost basis, commissions, advisory fees and stock lending, import a full-period **USD Activity Statement PDF**:
+
+```bash
+uv run python -m stocks_agent.portfolio import-activity /path/to/activity.pdf --config .portfolio/portfolio.json
+uv run python -m stocks_agent.portfolio trades
+uv run python -m stocks_agent.portfolio holdings
+```
+
+Open **Portfolio → Trade log** to see dated buys and sales, filter by ticker and direction, and download the matching rows. The log uses the latest Activity Statement and shows its coverage and last trade date. For a year-to-date log, refresh with a full year-to-date statement including Trades and Open Positions. The holdings command uses the newer of the Activity and PortfolioAnalyst reports, preferring Activity on matching dates. Store reports and downloads under the ignored `.portfolio/` directory or outside the checkout. A fresh clone needs its own private import.
+
+The dashboard separates broker-reported realised sale P&L (including partial sales of still-held stocks), current unrealised P&L, income/fees, and the NAV reconciliation. Current positions retain the remaining IBKR basis; subsequent dated Yahoo closes update their value under an unchanged-holdings assumption. Unrealised cuts include ticker, sector, asset class, gains/losses, size and purchase-date coverage. The Activity Statement date and import timestamp remain visible; reimport after trading or transfers.
+
+Remaining buy dates are certified only for positions starting at zero with opening buys only, no corporate action, and quantity/basis matching the current position. Their optional stacked history starts each buy on its actual date and omits unresolved or sold positions. Relative mode compares each buy with investing its commission-inclusive cost at that purchase date's S&P 500 close, an explicit daily-close convention rather than an intraday benchmark fill. Carry-in and partially sold holdings need remaining open tax lots for complete acquisition-date attribution; no FIFO assumption is made. The separate fixed-holdings replay is an optional hypothetical scenario.
+
+Realised period dollars and ending unrealised dollars are cost-basis measures, not a split of YTD TWR. Lending cash paid is a subset of interest; accrued lending is shown separately because payment timing differs. Commissions embedded in broker cost-basis P&L are not deducted again. The independent NAV bridge includes mark-to-market, deposits, income, fees and accrual changes. Imports check realised trade totals, unrealised position totals and NAV. PDF trade rows can aggregate partial fills: identical overlapping rows are deduplicated, but they are not broker execution IDs. Use an Activity Flex export with execution IDs for execution-level corrections or changing aggregation formats.
+
+The dashboard shows actual reported portfolio TWR versus SPXTR and historical portfolio beta. For dates after the snapshot, it can also estimate price P&L using fixed snapshot quantities and previous-session Yahoo closes, compared with investing the same prior value in the S&P 500 price index. This requires complete USD price coverage. The scenario assumes no intervening trades and constant cash, excluding dividends, fees, FX, and changes in accruals. It is distinct from actual reported portfolio returns. PortfolioAnalyst's cash category can include accruals. Average cost in the JSON is reported cost basis divided by quantity, not an individual fill price. Execution dates and fills require a period Activity Statement or Flex export with Trades.
 
 Send an Interactive Brokers PortfolioAnalyst PDF to the bot as a document in the configured private chat. Then ask for `/holdings` or `/pnl`. The PDF goes through Telegram when uploaded there. For a local import you can keep the PDF on your computer and use the same parser from the command line.
 
@@ -176,6 +243,8 @@ report = get_polymarket_stock_markets("NVDA", company_name="Nvidia", limit=5)
 | `get_earnings_dates` | Earnings calendar with surprises |
 | `get_earnings_analysis` | Analyst estimates, revisions, growth projections |
 | `get_historical_prices` | OHLCV data with momentum indicators |
+| `get_market_daily_gauge` | Daily-return percentiles against earlier history |
+| `get_stock_market_comparison` | Daily stock performance versus index and fitted beta |
 | `get_ticker_news` | Latest news articles |
 
 ### 📋 SEC Filings (1 tool)
