@@ -252,12 +252,13 @@ report = get_polymarket_stock_markets("NVDA", company_name="Nvidia", limit=5)
 |------|-------------|
 | `get_sec_filing` | 10-K/10-Q filing text with period comparisons |
 
-### 💬 Social Sentiment (3 tools)
+### 💬 Social Sentiment (4 tools)
 | Tool | Description |
 |------|-------------|
 | `get_twitter_posts_by_engagement` | Viral Twitter/X posts sorted by engagement |
 | `get_reddit_discussions_by_impact` | Reddit posts sorted by impact score |
 | `get_social_sentiment` | Combined Twitter + Reddit analysis |
+| `get_assetfeed_sentiment` | Daily mention totals and sentiment per ticker for the last 7 days by default, from [AssetFeed](https://assetfeed.com/market-data/api?utm_source=github&utm_medium=pr&utm_campaign=integrations&utm_content=stocks-scoring-agent) (needs `ASSETFEED_API_KEY`) |
 
 ### 🔍 Search & Screening (6 tools)
 | Tool | Description |
@@ -335,6 +336,7 @@ Optional:
 ```bash
 export XAI_API_KEY='your-xai-key'
 export POLYGON_API_KEY='your-polygon-key'
+export ASSETFEED_API_KEY='your-assetfeed-key'
 ```
 
 ### Jupyter Setup

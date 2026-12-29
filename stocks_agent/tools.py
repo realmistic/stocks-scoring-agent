@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import re
 from io import StringIO
+from statistics import mean, median
 import os
 import requests
 from datetime import timezone
@@ -2127,6 +2128,142 @@ def get_polymarket_stock_markets(
     return report
 
 
+# ================= AssetFeed daily totals ===================
+_ASSETFEED_API_URL = "https://api.assetfeed.com/api/v2"
+# A free AssetFeed key covers 7 days of history.
+_ASSETFEED_DAYS = 7
+
+
+def _assetfeed_series(endpoint: str, params: dict, api_key: str) -> list:
+    response = requests.get(
+        f"{_ASSETFEED_API_URL}/{endpoint}",
+        params=params,
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=10,
+    )
+    response.raise_for_status()
+    return response.json()["data"]["series"]
+
+
+def _assetfeed_failure(exc: Exception, days: int) -> str:
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status == 403 and days > _ASSETFEED_DAYS:
+        return (f"AssetFeed refused {days} days for this key (HTTP 403). "
+                f"Try days={_ASSETFEED_DAYS}, and if that also fails, check ASSETFEED_API_KEY.")
+    if status in (401, 403):
+        return f"AssetFeed rejected the API key (HTTP {status}). Check ASSETFEED_API_KEY."
+    if status in (402, 429):
+        return (f"The AssetFeed request limit for this key is used up (HTTP {status}). "
+                "Try again later.")
+    return f"AssetFeed request failed: {exc}"
+
+
+def get_assetfeed_sentiment(
+    ticker: str,
+    asset_class: Literal["stock", "etf"] = "stock",
+    days: int = _ASSETFEED_DAYS,
+) -> dict[str, Any]:
+    """Get daily mention totals and sentiment for a ticker, 7 days by default.
+
+    Use to check whether the current talk about a company or fund is unusual for it.
+    Data comes from AssetFeed (requires ASSETFEED_API_KEY) as daily totals, not
+    individual posts. The latest day can be the day before yesterday. Sentiment is
+    from 0 (very bearish) to 100 (very bullish). A null value means there were too
+    few posts to tell, not zero. The latest day is compared with earlier days of the
+    same type, because stock mentions usually drop on weekends.
+
+    Args:
+        ticker: Stock or ETF symbol, e.g. NVDA or SPY.
+        asset_class: stock (default) or etf.
+        days: Length of the window: 3, 7, 14, 30, 90, 180 or 365. Keep the default of 7
+            unless the user says their AssetFeed key covers a longer history.
+    """
+    ticker = ticker.strip().upper()
+    api_key = os.getenv("ASSETFEED_API_KEY")
+    if not api_key:
+        return {"ticker": ticker, "error": "ASSETFEED_API_KEY not found"}
+
+    params = {"class": asset_class, "identifier": ticker, "days": days}
+    warnings: list[str] = []
+    mentions: dict[str, Any] = {}
+    sentiment: dict[str, dict] = {}
+    try:
+        series = _assetfeed_series("get_chart_data", {**params, "kind": "mentions"}, api_key)
+        mentions = {point["date"]: point["value"] for point in series}
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        warnings.append(_assetfeed_failure(exc, days))
+    try:
+        series = _assetfeed_series("get_market_index", params, api_key)
+        sentiment = {point["day"]: point for point in series}
+    except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+        warnings.append(_assetfeed_failure(exc, days))
+
+    warnings = list(dict.fromkeys(warnings))
+    # The sentiment series can end earlier than the mentions, so the mentions set the window.
+    dates = sorted(mentions or sentiment)
+    if not dates:
+        reason = " ".join(warnings) or "No daily data was returned."
+        return {"ticker": ticker, "error": f"AssetFeed data is unavailable. {reason}"}
+    if (mentions and not any(mentions.values())
+            and not any(point.get("value") is not None for point in sentiment.values())):
+        return {"ticker": ticker,
+                "error": f"AssetFeed has no mentions of {ticker} in the last {days} days."}
+
+    daily = [{
+        "date": day,
+        "mentions": mentions.get(day),
+        "sentiment": sentiment.get(day, {}).get("value"),
+        "sentiment_label": sentiment.get(day, {}).get("label"),
+    } for day in dates]
+
+    latest_mentions = latest_mentions_date = typical = ratio = comparison = None
+    counted = [row for row in daily if row["mentions"] is not None]
+    if counted:
+        latest_mentions = counted[-1]["mentions"]
+        latest_mentions_date = counted[-1]["date"]
+        weekend = date.fromisoformat(latest_mentions_date).weekday() >= 5
+        day_type = "weekend days" if weekend else "weekdays"
+        earlier = [
+            row["mentions"] for row in counted[:-1]
+            if (date.fromisoformat(row["date"]).weekday() >= 5) == weekend
+        ]
+        if len(earlier) >= 3:
+            typical = median(earlier)
+            ratio = round(latest_mentions / typical, 2) if typical else None
+            comparison = f"median of {len(earlier)} earlier {day_type}"
+        else:
+            comparison = f"Too few earlier {day_type} in the {days}-day window to compare."
+
+    scored = [row for row in daily if row["sentiment"] is not None]
+    last_sentiment = None
+    if scored:
+        last_sentiment = {
+            "date": scored[-1]["date"],
+            "value": scored[-1]["sentiment"],
+            "label": scored[-1]["sentiment_label"],
+        }
+
+    return {
+        "ticker": ticker,
+        "asset_class": asset_class,
+        "source": "AssetFeed",
+        "days": days,
+        "latest_date": dates[-1],
+        "latest_mentions": latest_mentions,
+        "latest_mentions_date": latest_mentions_date,
+        "typical_mentions": typical,
+        "mentions_vs_typical": ratio,
+        "comparison": comparison,
+        "last_sentiment": last_sentiment,
+        "average_sentiment": (
+            round(mean(row["sentiment"] for row in scored), 1) if scored else None
+        ),
+        "sentiment_days": len(scored),
+        "daily": daily,
+        "warnings": warnings,
+    }
+
+
 # ================= Agent Tool Wrappers ===================
 # Import function_tool decorator for agent use
 try:
@@ -2156,6 +2293,7 @@ try:
     get_reddit_discussions_by_impact_tool = function_tool(get_reddit_discussions_by_impact)
     get_social_sentiment_tool = function_tool(get_social_sentiment)
     get_polymarket_stock_markets_tool = function_tool(get_polymarket_stock_markets)
+    get_assetfeed_sentiment_tool = function_tool(get_assetfeed_sentiment)
 
     # List of all tools for agent use - ONLY safe, enhanced tools
     AGENT_TOOLS = [
@@ -2181,6 +2319,7 @@ try:
         get_reddit_discussions_by_impact_tool,
         get_social_sentiment_tool,
         get_polymarket_stock_markets_tool,
+        get_assetfeed_sentiment_tool,
     ]
 
 except ImportError:
